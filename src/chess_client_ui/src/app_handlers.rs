@@ -1,7 +1,7 @@
 //! Обработка ввода, сетевых событий, ходов, превращения, ничьей,
 //! отключения и бота. Всё, что меняет состояние App в ответ на события.
 
-use crate::app::{
+use crate::app::{ChatLine,
     App, ButtonKind, DisconnectKind, DisconnectOverlay, Phase, PromotionPending,
     ReviewAction, TRANSIENT_MSG_LIFETIME,
 };
@@ -14,6 +14,8 @@ use tracing::{info, warn};
 use winit::event::ElementState;
 use winit::keyboard::{Key, NamedKey};
 
+
+
 #[cfg(debug_assertions)]
 use crate::app::BotMove;
 
@@ -21,7 +23,13 @@ impl App {
     // --- ввод: setup ---
 
     pub(crate) fn draw_request_buttons(&self) -> (crate::setup::Rect, crate::setup::Rect) {
-        let panel_cx = (crate::layout::LEFT_PANEL as f32) / 2.0;
+        let panel_cx = if self.layout.chat_w > 0 {
+            self.layout.left() + 120.0
+        } else {
+            (crate::layout::LEFT_PANEL as f32) / 2.0
+        };
+
+
         let w = 160.0;
         let h = 38.0;
         let gap = 8.0;
@@ -769,8 +777,9 @@ impl App {
         }
         self.phase = Phase::Setup;
         self.bg_key = None;
-        self.rebuild_reserve_slots();
         self.rebuild_buttons();
+        self.rebuild_reserve_slots();
+
         if let Some(w) = &self.window { w.request_redraw(); }
     }
 
@@ -849,6 +858,26 @@ impl App {
 
         if let Some(w) = &self.window { w.request_redraw(); }
     }
+
+    pub(crate) fn try_send_chat(&mut self) {
+        let text = self.chat.input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if text.len() > 500 {
+            return;
+        }
+        if let Some(net) = self.net.as_ref() {
+            let _ = net.cmd_tx.send(chess_client_net::ClientCommand::ChatSend { text });
+        }
+        self.chat.input.clear();
+        self.chat.scroll_back = 0;
+        self.bg_key = None;
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
 
     #[cfg(debug_assertions)]
     pub(crate) fn try_bot_move(&mut self) {
@@ -1060,6 +1089,13 @@ impl App {
                     self.waiting_for_opponent = false;
                     self.rebuild_reserve_slots();
                     self.bg_key = None;
+                    if seat.is_some() || opponents.is_some() {
+                        // Принудительно ставим режим 2v2, чтобы Layout пересчитался с чатом
+                        if let Some(st) = self.state.as_mut() {
+                            st.mode = chess_logic::GameMode::Team2v2;
+                        }
+                        self.refresh_layout_for_mode();
+                    }
                 }
                 ClientEvent::State(state) => {
                     // Фикс 2: State пришёл — разблокируем бота.
@@ -1173,7 +1209,14 @@ impl App {
                                 self.drop_moves = st.legal_drops(pt);
                             }
                         }
+
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+
                         self.bg_key = None;
+
+
                 }
 
                 ClientEvent::DrawOffer { by, by_names } => {
@@ -1394,6 +1437,27 @@ impl App {
                     self.bg_key = None;
                     if let Some(w) = &self.window { w.request_redraw(); }
                 }
+
+                ClientEvent::ChatMessage { from_name, text, is_own, timestamp: _ } => {
+                    if crate::app::render_chat::chat_visible(self) {
+                        self.chat.push(ChatLine {
+                            from_name,
+                            text,
+                            is_own,
+                            at: Instant::now(),
+                        });
+                        if self.chat.scroll_back > 0 {
+                            // пользователь листал — не дёргаем к низу
+                        } else {
+                            // автоскролл: ничего не делаем, scroll_back == 0 и так показывает конец
+                        }
+                        self.bg_key = None;
+                        if let Some(w) = &self.window {
+                            w.request_redraw();
+                        }
+                    }
+                }
+
             }
         }
 

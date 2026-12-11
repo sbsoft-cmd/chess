@@ -67,6 +67,10 @@ pub enum ClientMessage {
     OfferDrawConfirm,
     /// Партнёр отказался.
     OfferDrawDecline,
+
+    // --- 2v2: командный чат ---
+    /// Отправить сообщение в чат своей команды.
+    ChatMessage { text: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +167,18 @@ pub enum ServerMessage {
         by_color: Color,
         by_seat: Seat,
     },
+
+
+    // --- 2v2: командный чат ---
+    /// Сообщение от партнёра (или эхо своего).
+    ChatMessage {
+        from_name: String,
+        text: String,
+        /// true, если это собственное сообщение (сервер вернул эхо).
+        is_own: bool,
+        /// unix millis — для сортировки/отображения.
+        timestamp: u64,
+    } ,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -319,6 +335,17 @@ mod tests {
                 assert_eq!(code.as_deref(), Some("name_taken"));
             }
             _ => panic!("не error"),
+        }
+    }
+
+    #[test]
+    fn client_chat_roundtrip() {
+        let msg = ClientMessage::ChatMessage { text: "привет".into() };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: ClientMessage = serde_json::from_str(&json).unwrap();
+        match back {
+            ClientMessage::ChatMessage { text } => assert_eq!(text, "привет"),
+            _ => panic!("не chat_message"),
         }
     }
 }

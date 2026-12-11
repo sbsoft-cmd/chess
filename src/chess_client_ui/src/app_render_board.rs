@@ -35,9 +35,23 @@ use tiny_skia::{
 
 impl App {
     pub(super) fn render(&mut self) -> Result<()> {
+        // СИНХРОНИЗАЦИЯ ДО НАЧАЛА ОТРИСОВКИ
+        let current_mode = self.state.as_ref().map_or(chess_logic::GameMode::Duel, |st| st.mode);
+        if self.layout.mode != current_mode {
+            self.layout = crate::layout::Layout::from_window(self.width, self.height, current_mode);
+            self.rebuild_reserve_slots();
+            self.rebuild_buttons();
+            self.bg_key = None;
+        }
+
         match self.phase {
             Phase::Setup => self.render_setup(),
             Phase::Playing => self.render_game(),
+        }
+
+        // Чат: метод на App, без двойных заимствований.
+        if crate::app::render_chat::chat_visible(self) {
+            self.render_chat();
         }
 
         let surface = match self.surface.as_mut() {
@@ -45,8 +59,8 @@ impl App {
             None => return Ok(()),
         };
 
-        let count = (self.width as usize) * (self.height as usize);
 
+        let count = (self.width as usize) * (self.height as usize);
         let mut buffer = surface
         .buffer_mut()
         .map_err(|e| anyhow!("surface.buffer_mut: {e}"))?;
@@ -286,6 +300,33 @@ impl App {
     // ============================================================
 
     pub(super) fn render_game(&mut self) {
+        // 1. Синхронизируем layout с реальным режимом
+        let current_mode = self.state.as_ref().map_or(chess_logic::GameMode::Duel, |st| st.mode);
+        let mut layout_changed = false;
+
+        if self.layout.mode != current_mode {
+            self.layout = crate::layout::Layout::from_window(self.width, self.height, current_mode);
+            self.rebuild_reserve_slots();
+            self.rebuild_buttons();
+            self.bg_key = None;
+            layout_changed = true;
+        }
+
+        // 2. ЖЕСТКИЙ ФИКС: если кнопки не совпадают по координатам с текущим layout,
+        // значит rebuild_buttons не отработал — пересчитываем.
+        let expected_cx = if current_mode == chess_logic::GameMode::Team2v2 {
+            self.width as f32 - (crate::layout::RIGHT_PANEL as f32) / 2.0
+        } else {
+            (crate::layout::LEFT_PANEL as f32) / 2.0
+        };
+
+        let buttons_wrong = self.buttons.first().map_or(true, |b| (b.cx - expected_cx).abs() > 1.0);
+        if buttons_wrong {
+            self.rebuild_buttons();
+            self.bg_key = None;
+        }
+
+
         if self.waiting_for_opponent {
             self.pixmap.fill(SkColor::from_rgba8(20, 20, 30, 255));
             self.draw_waiting_overlay();
@@ -331,6 +372,7 @@ impl App {
             let dst = self.pixmap.data_mut();
             dst.copy_from_slice(bg_data);
         }
+
 
         self.draw_clocks();
 
@@ -399,6 +441,14 @@ impl App {
                 );
             }
         }
+
+
+        // В render() или render_game()
+        let current_mode = self.state.as_ref().map_or(GameMode::Duel, |st| st.mode);
+        if self.layout.mode != current_mode {
+            self.refresh_layout_for_mode();
+        }
+
         // --- Кнопки истории (если игра окончена) ---
         if self.state.as_ref().map_or(false, |st| st.is_over()) && !self.history.is_empty() {
             for (action, rect) in self.review_buttons() {

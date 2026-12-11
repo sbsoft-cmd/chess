@@ -174,6 +174,10 @@ async fn run_client(
                                   ClientEvent::History { snapshots }
                               }
 
+                              ServerMessage::ChatMessage { from_name, text, is_own, timestamp } => {
+                                  ClientEvent::ChatMessage { from_name, text, is_own, timestamp }
+                              }
+
                     };
                     if ev_tx_reader.send(event).is_err() {
                         // UI закрылся.
@@ -232,6 +236,9 @@ async fn run_client(
             ClientCommand::OfferResignRequest => ClientMessage::OfferResignRequest,
             ClientCommand::OfferResignConfirm => ClientMessage::OfferResignConfirm,
             ClientCommand::OfferResignDecline => ClientMessage::OfferResignDecline,
+
+            ClientCommand::ChatSend { text } => ClientMessage::ChatMessage { text },
+
         };
         let bytes = serde_json::to_vec(&msg)?;
         if let Err(e) = sink.send(bytes.into()).await {

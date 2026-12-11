@@ -8,9 +8,12 @@ pub(crate) mod render_board;
 pub(crate) mod render_buttons;
 #[path = "app_render_overlays.rs"]
 pub(crate) mod render_overlays;
+#[path = "app_render_chat.rs"]
+pub(crate) mod render_chat;
+
 
 use crate::assets::PieceAtlas;
-use crate::layout::{Layout, RIGHT_PANEL};
+use crate::layout::{Layout, LEFT_PANEL, RIGHT_PANEL};
 use crate::setup::{SetupLayout, SetupState};
 use crate::text::TextRenderer;
 use chess_client_net::{spawn_client, ClientCommand, ClientEvent};
@@ -194,6 +197,43 @@ pub(crate) struct RoyalSlot {
 }
 
 
+#[derive(Clone, Debug)]
+pub(crate) struct ChatLine {
+    pub from_name: String,
+    pub text: String,
+    pub is_own: bool,
+    pub at: Instant,
+}
+
+pub(crate) struct ChatState {
+    pub lines: Vec<ChatLine>,
+    pub input: String,
+    pub focused: bool,
+    pub scroll_back: usize,      // сколько строк от конца "отлистано" вверх
+    pub max_lines: usize,
+}
+
+impl ChatState {
+    pub fn new() -> Self {
+        Self { lines: Vec::new(), input: String::new(), focused: false, scroll_back: 0, max_lines: 200 }
+    }
+    pub fn push(&mut self, line: ChatLine) {
+        self.lines.push(line);
+        if self.lines.len() > self.max_lines {
+            let drop = self.lines.len() - self.max_lines;
+            self.lines.drain(0..drop);
+        }
+    }
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.input.clear();
+        self.focused = false;
+        self.scroll_back = 0;
+    }
+}
+
+
+
 
 pub struct App {
     pub(crate) invite_retry_at: Option<Instant>,
@@ -306,6 +346,8 @@ pub struct App {
     pub(crate) pending_move_draw: Option<(chess_logic::Square, chess_logic::Square)>,
     pub(crate) consecutive_server_errors: u32,
 
+    pub(crate) chat: ChatState,
+
     #[cfg(debug_assertions)]
     pub(crate) bot_enabled: bool,
     #[cfg(debug_assertions)]
@@ -414,6 +456,7 @@ impl App {
             hidden_source:None,
             pending_move_draw: None,
             consecutive_server_errors: 0,
+            chat: ChatState::new(),
         };
         app.rebuild_reserve_slots();
         app.rebuild_buttons();
@@ -463,6 +506,15 @@ impl App {
             None => warn!("[ui] не удалось создать bg_pixmap {width}x{height}"),
         }
     }
+
+    pub(crate) fn refresh_layout_for_mode(&mut self) {
+        let mode = self.state.as_ref().map_or(chess_logic::GameMode::Duel, |st| st.mode);
+        self.layout = Layout::from_window(self.width, self.height, mode);
+        self.rebuild_reserve_slots();
+        self.rebuild_buttons();
+        self.bg_key = None; // сбросить кэш фона
+    }
+
 
     pub(crate) fn rebuild_reserve_slots(&mut self) {
         self.reserve_slots.clear();
@@ -544,13 +596,22 @@ impl App {
     pub(crate) fn rebuild_buttons(&mut self) {
         self.buttons.clear();
 
-        let panel_cx = (crate::layout::LEFT_PANEL as f32) / 2.0;
+        // Берем режим из layout, так как он гарантированно актуален (мы его обновляем в render_game)
+        let is_2v2 = self.layout.mode == chess_logic::GameMode::Team2v2;
+
+        let panel_cx = if is_2v2 {
+            // В 2v2 уводим кнопки в правую панель (где запас)
+            self.width as f32 - (crate::layout::RIGHT_PANEL as f32) / 2.0
+        } else {
+            // В остальных режимах — слева, как было
+            (crate::layout::LEFT_PANEL as f32) / 2.0
+        };
+
         let radius = 38.0;
         let gap = 16.0;
 
         // Сдачу показываем всегда (в 2×2 она через протокол с партнёром).
         let kinds = vec![ButtonKind::Flip, ButtonKind::Resign, ButtonKind::Draw];
-
 
         let total_h = kinds.len() as f32 * (2.0 * radius + gap) - gap;
         let center_y = (self.height as f32) / 2.0;
@@ -565,6 +626,7 @@ impl App {
             });
         }
     }
+
 
     pub(crate) fn button_at(&self, px: f32, py: f32) -> Option<Button> {
         for b in &self.buttons {
@@ -654,6 +716,16 @@ impl App {
     }
 
     pub(crate) fn mouse_over_interactive(&self, px: f32, py: f32) -> bool {
+        if crate::app::render_chat::chat_visible(self) {
+            let (ix, iy, iw, ih) = crate::app::render_chat::chat_input_rect(self);
+            let (sx, sy, sw, sh) = crate::app::render_chat::chat_send_rect(self);
+            if (px >= ix && px < ix + iw && py >= iy && py < iy + ih)
+                || (px >= sx && px < sx + sw && py >= sy && py < sy + sh)
+                {
+                    return true;
+                }
+        }
+
         if self.waiting_for_opponent {
             return self.waiting_cancel_button_at(px, py);
         }
@@ -723,6 +795,54 @@ impl App {
         }
         Some((white, black))
     }
+
+    pub(crate) fn handle_chat_key(&mut self, event: &winit::event::KeyEvent) {
+        use winit::event::ElementState;
+        use winit::keyboard::{Key, NamedKey};
+
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                self.try_send_chat();
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.chat.focused = false;
+                self.bg_key = None;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.chat.input.pop();
+                self.bg_key = None;
+            }
+            Key::Named(NamedKey::Space) => {
+                if self.chat.input.len() < 500 {
+                    self.chat.input.push(' ');
+                }
+                self.bg_key = None;
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.chat.scroll_back =
+                (self.chat.scroll_back + 1).min(self.chat.lines.len());
+                self.bg_key = None;
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.chat.scroll_back = self.chat.scroll_back.saturating_sub(1);
+                self.bg_key = None;
+            }
+            _ => {
+                if let Some(t) = event.text.as_ref() {
+                    for ch in t.chars() {
+                        if !ch.is_control() && self.chat.input.len() < 500 {
+                            self.chat.input.push(ch);
+                        }
+                    }
+                    self.bg_key = None;
+                }
+            }
+        }
+    }
+
 }
 
 impl ApplicationHandler for App {
@@ -865,11 +985,16 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.phase == Phase::Setup {
                     self.handle_setup_key(&event);
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
+                    if let Some(w) = &self.window { w.request_redraw(); }
+                } else if self.phase == Phase::Playing
+                    && self.chat.focused
+                    && crate::app::render_chat::chat_visible(self)
+                    {
+                        self.handle_chat_key(&event);
+                        if let Some(w) = &self.window { w.request_redraw(); }
                     }
-                }
             }
+
             WindowEvent::MouseInput { state, button, .. } => {
                 if button != MouseButton::Left {
                     return;
@@ -884,6 +1009,37 @@ impl ApplicationHandler for App {
                         self.drag_pixel_x = px;
                         self.drag_pixel_y = py;
 
+                        // --- Чат 2v2: перехват кликов по панели, чтобы не уходили в доску/кнопки. ---
+                        if self.phase == Phase::Playing && crate::app::render_chat::chat_visible(self) {
+                            let (ix, iy, iw, ih) = crate::app::render_chat::chat_input_rect(self);
+                            let (sx, sy, sw, sh) = crate::app::render_chat::chat_send_rect(self);
+                            let (px0, py0, pw0, ph0) = crate::app::render_chat::chat_panel_rect(self);
+
+                            let inside = |x: f32, y: f32, rx: f32, ry: f32, rw: f32, rh: f32| {
+                                x >= rx && x < rx + rw && y >= ry && y < ry + rh
+                            };
+
+                            if inside(px, py, ix, iy, iw, ih) {
+                                self.chat.focused = true;
+                                self.bg_key = None;
+                                if let Some(w) = &self.window { w.request_redraw(); }
+                                return;
+                            }
+                            if inside(px, py, sx, sy, sw, sh) {
+                                self.chat.focused = true;
+                                self.try_send_chat();
+                                return;
+                            }
+                            if inside(px, py, px0, py0, pw0, ph0) {
+                                // Клик по панели вне поля — снимаем фокус, не пропускаем в доску.
+                                self.chat.focused = false;
+                                self.bg_key = None;
+                                if let Some(w) = &self.window { w.request_redraw(); }
+                                return;
+                            }
+                        }
+
+
                         match self.phase {
                             Phase::Setup => {
                                 self.handle_setup_click(px, py);
@@ -892,6 +1048,26 @@ impl ApplicationHandler for App {
                                 }
                             }
                             Phase::Playing => {
+
+                                if render_chat::chat_visible(self) {
+                                    if render_chat::rect_contains(render_chat::chat_input_rect(self), px, py) {
+                                        self.chat.focused = true;
+                                        self.bg_key = None;
+                                        if let Some(w) = &self.window { w.request_redraw(); }
+                                        return;
+                                    }
+                                    if render_chat::rect_contains(render_chat::chat_send_rect(self), px, py) {
+                                        self.chat.focused = true;
+                                        self.try_send_chat();
+                                        return;
+                                    }
+                                    if render_chat::rect_contains(render_chat::chat_input_rect(self), px, py) {
+                                        // клик по панели (не по полю) — просто снимаем фокус с поля, но не даём ходу
+                                        self.chat.focused = false;
+                                        self.bg_key = None;
+                                        return;
+                                    }
+                                }
                                 self.handle_press_playing(px, py);
                             }
                         }
@@ -971,6 +1147,8 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+
+
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let got = self.poll_net_events();

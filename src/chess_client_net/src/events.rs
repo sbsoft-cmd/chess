@@ -64,4 +64,11 @@ pub enum ClientEvent {
 
     /// Соединение с сервером потеряно.
     ConnectionLost { reason: String },
+
+    ChatMessage {
+        from_name: String,
+        text: String,
+        is_own: bool,
+        timestamp: u64,
+    },
 }

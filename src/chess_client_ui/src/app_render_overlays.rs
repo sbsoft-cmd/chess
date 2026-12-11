@@ -484,7 +484,9 @@ impl App {
         let Some(from_name) = self.draw_request_from_partner.clone() else { return };
 
         // Баннер слева, под кнопками.
-        let panel_cx = (crate::layout::LEFT_PANEL as f32) / 2.0;
+        // Баннер центрируем по левой части доски, чтобы не перекрывать чат
+        let board_left = self.layout.left();
+        let panel_cx = board_left + 120.0; // сдвиг от левого края доски
         let (accept, decline) = self.draw_request_buttons();
 
         let title = "Партнёр предлагает ничью";
@@ -623,7 +625,9 @@ impl App {
         let Some(from_name) = self.resign_request_from_partner.clone() else { return };
 
         // Баннер слева, под кнопками (используем ту же геометрию, что для ничьей).
-        let panel_cx = (crate::layout::LEFT_PANEL as f32) / 2.0;
+        // Баннер центрируем по левой части доски, чтобы не перекрывать чат
+        let board_left = self.layout.left();
+        let panel_cx = board_left + 120.0; // сдвиг от левого края доски
         let (accept, decline) = self.draw_request_buttons();
 
         let title = "Партнёр предлагает сдаться";

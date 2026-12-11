@@ -41,6 +41,9 @@ pub enum ClientCommand {
     OfferDrawConfirm,
     OfferDrawDecline,
 
+    /// Отправить сообщение в командный чат 2v2.
+    ChatSend { text: String },
+
     // --- Общее ---
     Shutdown,
 }

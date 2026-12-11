@@ -186,6 +186,12 @@ fn handle_duel_msg(
                             code: Some("not_supported".into()),
             });
         }
+        | ClientMessage::ChatMessage { .. } => {
+            let _ = tx.send(ServerMessage::Error {
+                message: "команда не поддерживается в duel".into(),
+                            code: Some("not_supported".into()),
+            });
+        }
     }
 }
 
@@ -197,6 +203,14 @@ fn broadcast(
     let msg = ServerMessage::State(state.clone());
     let _ = white_tx.send(msg.clone());
     let _ = black_tx.send(msg);
+}
+
+fn sanitize_chat(s: &str) -> String {
+    s.replace(['\n','\r','\0'], " ")
+    .trim()
+    .chars()
+    .take(500)
+    .collect()
 }
 
 // ============================================================
@@ -623,6 +637,35 @@ fn handle_team_msg(
             }
             *draw_phase = DrawPhase::Idle;
         }
+
+
+        ClientMessage::ChatMessage { text } => {
+            let cleaned = sanitize_chat(&text);
+            if cleaned.is_empty() {
+                return;
+            }
+            let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+            // Индексы своей команды: для White — [0,1], для Black — [2,3].
+            let team_indices: [usize; 2] = match color {
+                Color::White => [0, 1],
+                Color::Black => [2, 3],
+            };
+
+            for &i in &team_indices {
+                let is_own = i == idx;
+                let _ = slots[i].tx.send(ServerMessage::ChatMessage {
+                    from_name: name.clone(),
+                                         text: cleaned.clone(),
+                                         is_own,
+                                         timestamp: now_ms,
+                });
+            }
+        }
+
 
         ClientMessage::InvitePartner { .. }
         | ClientMessage::CancelInvite
