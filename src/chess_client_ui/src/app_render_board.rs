@@ -35,14 +35,6 @@ use tiny_skia::{
 
 impl App {
     pub(super) fn render(&mut self) -> Result<()> {
-        // СИНХРОНИЗАЦИЯ ДО НАЧАЛА ОТРИСОВКИ
-        let current_mode = self.state.as_ref().map_or(chess_logic::GameMode::Duel, |st| st.mode);
-        if self.layout.mode != current_mode {
-            self.layout = crate::layout::Layout::from_window(self.width, self.height, current_mode);
-            self.rebuild_reserve_slots();
-            self.rebuild_buttons();
-            self.bg_key = None;
-        }
 
         match self.phase {
             Phase::Setup => self.render_setup(),

@@ -777,8 +777,8 @@ impl App {
         }
         self.phase = Phase::Setup;
         self.bg_key = None;
-        self.rebuild_buttons();
         self.rebuild_reserve_slots();
+        self.rebuild_buttons();
 
         if let Some(w) = &self.window { w.request_redraw(); }
     }
@@ -864,7 +864,7 @@ impl App {
         if text.is_empty() {
             return;
         }
-        if text.len() > 500 {
+        if text.len() > 50 {
             return;
         }
         if let Some(net) = self.net.as_ref() {
